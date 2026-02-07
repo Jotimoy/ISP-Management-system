@@ -1,0 +1,69 @@
+name: Smoke Tests
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping --silent"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.1'
+          extensions: mbstring, pdo_mysql
+
+      - name: Install composer deps
+        run: composer install --no-progress --no-interaction
+
+      - name: Wait for MySQL
+        run: |
+          for i in {1..30}; do
+            if mysql -h127.0.0.1 -uroot -proot -e 'select 1' &>/dev/null; then
+              echo 'mysql is up' && break
+            fi
+            sleep 1
+          done
+
+      - name: Create database and import schema
+        run: |
+          mysql -h127.0.0.1 -uroot -proot -e 'CREATE DATABASE IF NOT EXISTS isp_management;'
+          mysql -h127.0.0.1 -uroot -proot isp_management < database/schema.sql || true
+
+      - name: Seed demo data
+        run: php database/seeds/seed_demo.php || true
+
+      - name: Start PHP server
+        run: nohup php -S 127.0.0.1:8000 -t public >/tmp/php.log 2>&1 &
+
+      - name: Wait for server
+        run: |
+          for i in {1..20}; do
+            if curl -sSf http://127.0.0.1:8000/ >/dev/null; then
+              echo 'server up' && break
+            fi
+            sleep 1
+          done
+
+      - name: Run smoke tests
+        run: |
+          chmod +x ./scripts/smoke-test.sh
+          ./scripts/smoke-test.sh
